@@ -1195,6 +1195,37 @@ export interface ScanProgressCounts {
 // created_at still breaks ties within a level.
 export type ScanPriority = "high" | "normal" | "low";
 
+// Which ports a rescan covers - see server/src/rescan.ts.
+export type RescanPorts = { mode: "known" } | { mode: "last_scan" } | { mode: "all" } | { mode: "custom"; spec: string };
+
+export interface RescanOptions {
+  profile?: NSEProfileSelection;
+  nucleiProfile?: NucleiProfileSelection;
+  priority?: ScanPriority;
+  ports?: RescanPorts;
+  masscanRate?: number;
+  tags?: string[];
+  // Omitted: each host's own scanner, the one that last scanned it.
+  scannerAgentId?: string;
+}
+
+export interface RescanPreview {
+  requested: number;
+  planned: number;
+  skipped: Array<{ hostId: string; ip: string | null; reason: string }>;
+  scanners: Array<{
+    scannerAgentId: string;
+    name: string | null;
+    hosts: number;
+    probes: number;
+    rate: number;
+    rateSource: "override" | "scanner" | "default";
+    seconds: number;
+  }>;
+  seconds: number;
+  portSpec: string | null;
+}
+
 export interface QueuedScanRequest {
   id: string;
   scanner_agent_id: string | null;
@@ -1814,16 +1845,10 @@ export const api = {
   facets: (filters: HostFilters = {}) => request<Facets>(`/api/hosts/facets${hostsQueryString(filters)}`),
   allPortFacets: (filters: HostFilters = {}) => request<Facets["ports"]>(`/api/hosts/facets/ports${hostsQueryString(filters)}`),
   host: (id: string) => request<HostDetail>(`/api/hosts/${id}`),
-  rescan: (
-    id: string,
-    profile: NSEProfileSelection = { kind: "default" },
-    nucleiProfile: NucleiProfileSelection = { kind: "off" },
-    priority: ScanPriority = "normal"
-  ) =>
-    request<ScanRequest>(`/api/hosts/${id}/rescan`, {
-      method: "POST",
-      body: JSON.stringify({ profile, nucleiProfile, priority }),
-    }),
+  rescan: (id: string, options: RescanOptions = {}) =>
+    request<ScanRequest>(`/api/hosts/${id}/rescan`, { method: "POST", body: JSON.stringify(options) }),
+  rescanPreview: (body: { hostIds: string[]; ports?: RescanPorts; masscanRate?: number; scannerAgentId?: string }) =>
+    request<RescanPreview>("/api/hosts/rescan-preview", { method: "POST", body: JSON.stringify(body) }),
   dismissRescan: (id: string) => request<void>(`/api/hosts/${id}/rescan/dismiss`, { method: "POST" }),
   addHostTag: (id: string, tag: string) =>
     request<{ tag: string }>(`/api/hosts/${id}/tags`, { method: "POST", body: JSON.stringify({ tag }) }),

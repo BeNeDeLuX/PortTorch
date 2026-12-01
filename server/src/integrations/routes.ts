@@ -260,13 +260,10 @@ integrationsRouter.post("/hosts/rescan", requireTokenWrite, asyncHandler(async (
   const host = result.host;
 
   const requestedBy = `api-token:${req.apiTokenName}`;
-  const outcome = await requestRescan(
-    host.id,
-    requestedBy,
-    resolvedProfile.selection,
-    { kind: "off" },
-    parsed.data.priority ?? DEFAULT_SCAN_PRIORITY
-  );
+  const outcome = await requestRescan(host.id, requestedBy, {
+    profile: resolvedProfile.selection,
+    priority: parsed.data.priority ?? DEFAULT_SCAN_PRIORITY,
+  });
   if (!outcome.ok) {
     res.status(outcome.status).json({ error: outcome.error });
     return;

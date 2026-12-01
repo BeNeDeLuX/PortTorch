@@ -33,7 +33,7 @@ const estimateSchema = z.object({
 // config.yaml, otherwise masscan's default. An estimate against a rate the
 // scan will not run at is worse than none. Scanner-scoped, so a restricted
 // session cannot learn another scanner's configured rate through this.
-async function configuredRates(req: Request, ids: string[]): Promise<Map<string, number>> {
+export async function configuredRates(req: Request, ids: string[]): Promise<Map<string, number>> {
   if (ids.length === 0) return new Map();
   const allowed = getAllowedScannerAgentIds(req);
   let query = db.selectFrom("scanner_agents").select(["id", "base_config", "config_overrides"]).where("id", "in", ids);
@@ -46,7 +46,7 @@ async function configuredRates(req: Request, ids: string[]): Promise<Map<string,
   return out;
 }
 
-function rateFor(id: string | undefined, override: number | undefined, configured: Map<string, number>) {
+export function rateFor(id: string | undefined, override: number | undefined, configured: Map<string, number>) {
   if (override) return { rate: override, rateSource: "override" as const };
   const c = id ? configured.get(id) : undefined;
   return c ? { rate: c, rateSource: "scanner" as const } : { rate: DEFAULT_MASSCAN_RATE, rateSource: "default" as const };

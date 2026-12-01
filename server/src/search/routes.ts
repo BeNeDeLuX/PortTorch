@@ -12,11 +12,12 @@ import { getAppSettings } from "../settings/appSettings";
 import { parseDateOnly, toDateOnlyString } from "../lib/dateOnly";
 import { logger } from "../logger";
 import { recordAudit } from "../audit/log";
-import { requestRescan } from "../rescan";
-import { DEFAULT_SCAN_PRIORITY, scanPrioritySchema } from "../scanPriority";
+import { planRescan, requestRescan, rescanPortsSchema } from "../rescan";
+import { scanTagsSchema } from "../lib/scanTags";
+import { configuredRates, rateFor } from "../scanEstimate/routes";
+import { estimateScan } from "../scanEstimate/estimate";
+import { scanPrioritySchema } from "../scanPriority";
 import { NOT_A_LIVE_RISK_STATES, cveNotTriaged } from "../findingTriage/sqlFilters";
-import { NSEProfileSelection } from "../scanProfiles/resolve";
-import { NucleiProfileSelection } from "../nucleiProfiles/resolve";
 import { singleParam } from "../lib/reqParams";
 import { deleteScreenshotFiles, screenshotPathsForHosts } from "../screenshots/files";
 import { csvEscape } from "../lib/csv";
@@ -1660,7 +1661,101 @@ const rescanBodySchema = z.object({
   profile: nseProfileSelectionSchema.optional(),
   nucleiProfile: nucleiProfileSelectionSchema.optional(),
   priority: scanPrioritySchema.optional(),
+  // Everything below defaults to what a rescan did before it existed:
+  // the known open ports, the scanner's own rate, no tags, and the
+  // scanner that last scanned the host. See rescan.ts.
+  ports: rescanPortsSchema.optional(),
+  masscanRate: z.number().int().min(1).max(10_000_000).optional(),
+  tags: scanTagsSchema,
+  scannerAgentId: z.string().uuid().optional(),
 });
+
+// masscan waits about ten seconds for late replies after every pass, and
+// each rescanned host is its own pass. For a rescan of a handful of known
+// ports that wait is most of the runtime, so an estimate without it would
+// be off by an order of magnitude.
+const MASSCAN_WAIT_SECONDS = 10;
+const MAX_PREVIEW_HOSTS = 1000;
+
+const rescanPreviewSchema = z.object({
+  hostIds: z.array(z.string().uuid()).min(1).max(MAX_PREVIEW_HOSTS),
+  ports: rescanPortsSchema.optional(),
+  masscanRate: z.number().int().min(1).max(10_000_000).optional(),
+  scannerAgentId: z.string().uuid().optional(),
+});
+
+// What the Rescan dialog's choices would queue, and roughly how long the
+// discovery passes take - before anything is queued. Built on the same
+// planRescan the request itself uses, so the preview is of the scan that
+// would actually run. Read-only, and open to every role like the ad-hoc
+// estimate: knowing what a scan would cost is less than starting one.
+// Scanners work through their queue one request at a time and in parallel
+// with each other, so the whole thing takes as long as the busiest one.
+hostsRouter.post("/rescan-preview", asyncHandler(async (req, res) => {
+  const parsed = rescanPreviewSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.flatten() });
+    return;
+  }
+  const allowed = getAllowedScannerAgentIds(req);
+  if (allowed && parsed.data.scannerAgentId && !allowed.includes(parsed.data.scannerAgentId)) {
+    res.status(403).json({ error: "not allowed to use this scanner agent" });
+    return;
+  }
+
+  const hostIds = [...new Set(parsed.data.hostIds)];
+  // A restricted session's out-of-scope host is reported exactly like one
+  // that does not exist, as everywhere else on this router.
+  let visibleQuery = db.selectFrom("hosts").select(["id", "ip"]).where("id", "in", hostIds);
+  if (allowed && allowed.length > 0) visibleQuery = visibleQuery.where("scanner_agent_id", "in", allowed);
+  const visible = new Map((allowed && allowed.length === 0 ? [] : await visibleQuery.execute()).map((h) => [h.id, h.ip]));
+
+  const skipped: Array<{ hostId: string; ip: string | null; reason: string }> = [];
+  const plans: Array<{ hostId: string; ip: string; portSpec: string; scannerAgentId: string }> = [];
+  for (const hostId of hostIds) {
+    if (!visible.has(hostId)) {
+      skipped.push({ hostId, ip: null, reason: "host not found" });
+      continue;
+    }
+    const plan = await planRescan(hostId, parsed.data.ports, parsed.data.scannerAgentId);
+    if (plan.ok) plans.push({ hostId, ip: plan.host.ip, portSpec: plan.portSpec, scannerAgentId: plan.scannerAgentId });
+    else skipped.push({ hostId, ip: visible.get(hostId) ?? null, reason: plan.error });
+  }
+
+  const scannerIds = [...new Set(plans.map((p) => p.scannerAgentId))];
+  const rates = await configuredRates(req, scannerIds);
+  const names = new Map(
+    scannerIds.length > 0
+      ? (await db.selectFrom("scanner_agents").select(["id", "name"]).where("id", "in", scannerIds).execute()).map((a) => [a.id, a.name])
+      : []
+  );
+  const scanners = scannerIds.map((id) => {
+    const own = plans.filter((p) => p.scannerAgentId === id);
+    const { rate, rateSource } = rateFor(id, parsed.data.masscanRate, rates);
+    let probes = 0;
+    for (const p of own) probes += estimateScan(p.ip, p.portSpec, rate, rateSource).probes ?? 0;
+    return {
+      scannerAgentId: id,
+      name: names.get(id) ?? null,
+      hosts: own.length,
+      probes,
+      rate,
+      rateSource,
+      seconds: probes / rate + own.length * MASSCAN_WAIT_SECONDS,
+    };
+  });
+
+  res.json({
+    requested: hostIds.length,
+    planned: plans.length,
+    skipped,
+    scanners,
+    seconds: scanners.reduce((max, s) => Math.max(max, s.seconds), 0),
+    // The resolved port list is only worth showing for one host; for a
+    // selection it differs per host.
+    portSpec: plans.length === 1 ? plans[0].portSpec : null,
+  });
+}));
 
 hostsRouter.post("/:id/rescan", requireOperator, asyncHandler(async (req, res) => {
   const parsedBody = rescanBodySchema.safeParse(req.body ?? {});
@@ -1668,10 +1763,15 @@ hostsRouter.post("/:id/rescan", requireOperator, asyncHandler(async (req, res) =
     res.status(400).json({ error: parsedBody.error.flatten() });
     return;
   }
-  const profile: NSEProfileSelection = parsedBody.data.profile ?? { kind: "default" };
-  const nucleiProfile: NucleiProfileSelection = parsedBody.data.nucleiProfile ?? { kind: "off" };
-  const priority = parsedBody.data.priority ?? DEFAULT_SCAN_PRIORITY;
-  const outcome = await requestRescan(singleParam(req.params.id), req.session.username ?? null, profile, nucleiProfile, priority);
+  // The host itself is already scope-checked by hostsRouter.param; a
+  // chosen scanner is a second thing a restricted session could
+  // otherwise reach past its assignment.
+  const allowed = getAllowedScannerAgentIds(req);
+  if (allowed && parsedBody.data.scannerAgentId && !allowed.includes(parsedBody.data.scannerAgentId)) {
+    res.status(403).json({ error: "not allowed to use this scanner agent" });
+    return;
+  }
+  const outcome = await requestRescan(singleParam(req.params.id), req.session.username ?? null, parsedBody.data);
   if (!outcome.ok) {
     res.status(outcome.status).json({ error: outcome.error });
     return;
@@ -1681,10 +1781,15 @@ hostsRouter.post("/:id/rescan", requireOperator, asyncHandler(async (req, res) =
     event: "rescan.requested",
     scan_request_id: outcome.request.id,
     host_id: req.params.id,
+    scanner_agent_id: outcome.request.scanner_agent_id,
+    port_spec: outcome.request.port_spec,
     requested_by: req.session.username,
     source_ip: req.ip,
   });
-  recordAudit("rescan.requested", req.session.username, req.ip, { host_id: req.params.id });
+  recordAudit("rescan.requested", req.session.username, req.ip, {
+    host_id: req.params.id,
+    port_scope: parsedBody.data.ports?.mode ?? "known",
+  });
 
   res.status(201).json(outcome.request);
 }));

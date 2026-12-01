@@ -1,6 +1,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
-import { api, HostDetail as HostDetailData, HostFilters, Me, NSEProfileSelection, NucleiProfileSelection, ScanPriority, TRIAGE_LABEL } from "../api";
+import { api, HostDetail as HostDetailData, HostFilters, Me, RescanOptions, TRIAGE_LABEL } from "../api";
 import { certExpiryStatus, certExpiryLabel } from "../lib/certExpiry";
 import { cveSeverityClass } from "../lib/cveSeverity";
 import { identitySourceLabel } from "../lib/derivedIdentity";
@@ -205,12 +205,12 @@ export default function HostDetail({ me, onLogout }: { me: Me; onLogout: () => v
     }, 5000);
   }
 
-  async function handleRescan(profile: NSEProfileSelection, nucleiProfile: NucleiProfileSelection, priority: ScanPriority) {
+  async function handleRescan(options: RescanOptions) {
     if (!id) return;
     setShowRescanModal(false);
     setRescanError(null);
     try {
-      await api.rescan(id, profile, nucleiProfile, priority);
+      await api.rescan(id, options);
       await load(id);
       startPollingForRescan(id);
     } catch (err) {
@@ -541,7 +541,7 @@ export default function HostDetail({ me, onLogout }: { me: Me; onLogout: () => v
       </div>
       {showExportModal && <HostExportModal data={data} onClose={() => setShowExportModal(false)} />}
       {showRescanModal && (
-        <RescanModal hostCount={1} onConfirm={handleRescan} onClose={() => setShowRescanModal(false)} />
+        <RescanModal hostIds={id ? [id] : []} onConfirm={handleRescan} onClose={() => setShowRescanModal(false)} />
       )}
       {data.host.retired_at && (
         <p className="callout-warning">

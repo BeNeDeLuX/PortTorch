@@ -8,9 +8,7 @@ import {
   HostListResult,
   HostSummary,
   Me,
-  NSEProfileSelection,
-  NucleiProfileSelection,
-  ScanPriority,
+  RescanOptions,
   SavedSearch,
   ScannerAgent,
 } from "../api";
@@ -499,18 +497,18 @@ export default function Dashboard({ me, onLogout }: { me: Me; onLogout: () => vo
     }
   }
 
-  async function handleBulkRescan(profile: NSEProfileSelection, nucleiProfile: NucleiProfileSelection, priority: ScanPriority) {
+  async function handleBulkRescan(options: RescanOptions) {
     if (selected.size === 0) return;
     setShowRescanModal(false);
     setBulkBusy(true);
     setBulkStatus(null);
     try {
-      const results = await Promise.allSettled([...selected].map((id) => api.rescan(id, profile, nucleiProfile, priority)));
+      const results = await Promise.allSettled([...selected].map((id) => api.rescan(id, options)));
       const failed = results.filter((r) => r.status === "rejected").length;
       setBulkStatus(
         failed === 0
           ? `Rescan requested for ${selected.size} host(s).`
-          : `Rescan requested for ${selected.size - failed} host(s), ${failed} failed (e.g. no known ports yet).`
+          : `Rescan requested for ${selected.size - failed} host(s), ${failed} failed (e.g. no known open ports - a wider port scope covers those).`
       );
     } finally {
       setBulkBusy(false);
@@ -1066,7 +1064,7 @@ export default function Dashboard({ me, onLogout }: { me: Me; onLogout: () => vo
       )}
 
       {showRescanModal && (
-        <RescanModal hostCount={selected.size} onConfirm={handleBulkRescan} onClose={() => setShowRescanModal(false)} />
+        <RescanModal hostIds={[...selected]} onConfirm={handleBulkRescan} onClose={() => setShowRescanModal(false)} />
       )}
 
       {activeChips.length > 0 && (

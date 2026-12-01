@@ -230,7 +230,7 @@ function ScanPreview({ estimate, choices }: { estimate: Estimate; choices: strin
 
 // Minutes and hours are what this is read in; seconds below a minute and
 // a bare second count above an hour are both noise.
-function formatDuration(seconds: number): string {
+export function formatDuration(seconds: number): string {
   if (seconds < 90) {
     const n = Math.max(1, Math.round(seconds));
     return `about ${n} second${n === 1 ? "" : "s"}`;

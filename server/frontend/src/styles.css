@@ -3455,6 +3455,19 @@ button.subnet-cell:focus-visible,
   margin-bottom: 0;
 }
 
+/* RescanModal's optional fields, folded away so the dialog's buttons stay
+   in view; opened, they stack like the fields above them. */
+.rescan-more summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.rescan-more[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
 /* Wide enough for the "config.yaml" placeholder these fields use to say
    "no override, whatever the file says" - .input-number's 6.5rem cut it
    off mid-word, which read as a rendering bug rather than as a hint. */

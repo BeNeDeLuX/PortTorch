@@ -49,6 +49,27 @@ All three features (dashboard "Rescan" button on a host, `scan_schedules` — th
 
 Note this is strict priority, not weighted fairness: a continuous stream of `'high'` requests genuinely would starve a `'low'` one. That's accepted rather than solved - the queue is operator-driven at human rates, not a saturated work queue - but it's why the picker's own help text says only that same-priority requests stay FIFO, and deliberately doesn't claim Low can't be starved. Snapshotted from `scan_schedules` onto each spawned request by `scheduler.ts`, same idiom as the profile columns. The dashboard's Ad-hoc Scans form pre-selects `'high'` (someone typing a target in is by definition waiting on it) while the API itself still defaults to `'normal'` when the field is omitted, which is what keeps the External API's own `POST /api/v1/scans/adhoc` and `/hosts/rescan` behaving exactly as before the column existed - both accept an optional `priority` now.
 
+### A rescan chooses its ports, scanner, rate and tags
+
+A rescan used to be fixed: the host's known open ports, on the scanner that last scanned it. That made it a confirmation and nothing else. It could never find a port that opened since, and a host with no open port on record could not be rescanned at all (400). `rescan.ts` now takes `RescanOptions`, and every option defaults to the old behaviour, so the External API's rescan (which sends only a profile and a priority) is unchanged.
+
+**Port scope** (`ports.mode`):
+
+- `known`: the open ports on record, the default.
+- `last_scan`: the port spec of the last scan that covered the host as part of a range. Rescans of the host itself are skipped (`scan_requests.host_id` is set on those), or "same as the last scan" right after a known-ports rescan would just be the known ports again.
+- `all`: `1-65535`, TCP only. UDP across the full range runs for days and has to be asked for by name.
+- `custom`: a typed list, validated with `lib/portSpec.ts`, the parser the `port.closed` inference reads a scan's spec with.
+
+**The known-ports list used to drop the protocol, which was a real bug.** It was built from port numbers alone, so an open UDP/161 was rescanned as TCP/161, found nothing, and the port the rescan was asked about was never re-checked. `knownOpenPortSpec` now writes UDP ports as `U:161`, the grammar masscan and nmap share.
+
+**A chosen scanner** (`scannerAgentId`) must exist, not be revoked, and be inside a restricted session's assignment (403). Host identity is `(ip, scanner_agent_id)`, so a scanner that has not scanned the address before reports it as a separate host row. The dialog says so the moment another scanner is picked. The request keeps the original `host_id`, so the host page still shows it as that host's rescan.
+
+**`POST /api/hosts/rescan-preview`** returns what the choices would queue, per scanner, with a discovery estimate, and queues nothing. It runs the same `planRescan` the request does, so the estimate is for the scan that would run. Every role may call it, like the ad-hoc estimate. Hosts that cannot be rescanned with the chosen scope are listed as skipped with the reason, and a restricted session's out-of-scope host reads "host not found", as everywhere on that router. Each host is its own masscan pass, and masscan waits about ten seconds for late replies per pass. That wait is included, because for a handful of known ports it is nearly the whole runtime: fifty hosts are eight minutes of waiting and under a second of probing. The total is the busiest scanner's, since scanners work in parallel and each through its own queue in order.
+
+`RescanModal.tsx` remembers the profiles and priority per browser as before, but **not** the port scope, scanner, rate or tags. A remembered "all ports" would turn the next casual rescan of fifty hosts into hours of scanning behind one click on a familiar button.
+
+Pinned by `rescanOptions.integration.test.ts`: the UDP port staying UDP, `last_scan` skipping an earlier rescan that was run to completion through the real ingest path, every scope, a host with no open ports, rate/tags/priority on the row, the scanner refusals, the restricted-session 403s, and the preview's numbers and its not queueing anything. Driven in a real browser against a disposable stack for a single host and a Dashboard selection.
+
 ### One scan split across several scanners
 
 An ad-hoc scan or a schedule can name several scanners, and the target is then divided between them. `scanGroups/queue.ts`'s `queueScan` is now the one place a scan request is created from a target. Both the ad-hoc route and `scheduler.ts`'s `tick()` call it, so the two cannot divide a target differently. With one scanner it inserts exactly the row it always did: target as typed, no group. With several it writes a `scan_groups` row plus one `scan_requests` row per scanner, each carrying its share and `group_part`/`group_parts` (migration `1746900000000`). Those rows are ordinary queue entries, so claiming, the progress bar, cancelling and resuming all work per part with no code of their own. The scanner side needed no change at all.
